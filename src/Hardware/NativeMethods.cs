@@ -79,7 +79,7 @@ internal static class Native
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool ReadFile(
-        IntPtr handle, byte[] buffer, uint length, out uint read, ref OVERLAPPED overlapped);
+        IntPtr handle, IntPtr buffer, uint length, out uint read, ref OVERLAPPED overlapped);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool WriteFile(

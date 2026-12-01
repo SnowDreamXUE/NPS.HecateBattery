@@ -1,8 +1,4 @@
-// HecateHid.cs
-// HECATE G3 MAX 2.4G 接收器（VID 35BB / PID A226）电量采集。
-// 协议：向 col03 集合写 64 字节带编号报文 [D0 35 BB 00 ...]，
-// 接收器约 10 ms 内回 [D0 35 BB 0A 00 01 level ...]，电量 = report[6]。
-// 完整协议说明（含反例、边界与其它平台提示）见 docs/G3MAX_BATTERY_PROTOCOL.md。
+// HECATE G3 MAX 无线接收器与 USB 有线接口电量采集。
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -13,7 +9,10 @@ namespace NPS.HecateBattery;
 internal sealed class HecateHid
 {
     private const ushort TargetVid = 0x35BB;
-    private const ushort TargetPid = 0xA226;
+    private const ushort WirelessPid = 0xA226;
+    private const ushort UsbPid = 0xA225;
+    private const byte WirelessReportId = 0xD0;
+    private const byte UsbReportId = 0xE0;
     private const int ReportLength = 64;
     private const int ReadWindowMs = 300;
     private const int ReadSliceMs = 250;
@@ -22,50 +21,49 @@ internal sealed class HecateHid
     internal static readonly Guid HidInterfaceGuid =
         new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
 
-    private static readonly string[] Collections = { "col03", "col02", "col04" };
-    private static readonly byte[] CollectionRids = { 0xD0, 0x02, 0xED };
-
-    private string? _cachedPath;
-    private byte _cachedRid;
-
-    /// <summary>耳机在线返回 0..100；-1 = 接收器不存在；-2 = 接收器存在但无有效回包；
-    /// -3 = 收到合法状态帧但 byte[5] == 0x00（耳机已关机/超出 2.4G 范围）。</summary>
-    public int Poll(out bool devicePresent)
+    internal static BatteryConnection ConnectionForPath(string path)
     {
-        devicePresent = false;
-
-        if (_cachedPath != null && TryPoll(_cachedPath, _cachedRid, out int cachedLevel, out bool cachedOnline))
-        {
-            devicePresent = true;
-            return cachedOnline ? cachedLevel : -3;
-        }
-        _cachedPath = null;
-
-        List<string> paths = EnumeratePaths();
-        if (paths.Count == 0) return -1;
-
-        foreach (string path in paths)
-        {
-            if (!MatchesDevice(path)) continue;
-
-            devicePresent = true;
-            byte rid = RidForPath(path);
-            if (TryPoll(path, rid, out int level, out bool online))
-            {
-                // 离线帧同样缓存路径：接收器工作正常，下一轮直接命中，开机后无需重新枚举。
-                _cachedPath = path;
-                _cachedRid = rid;
-                return online ? level : -3;
-            }
-        }
-
-        return -2;
+        if (path.Contains("vid_35bb&pid_a226&mi_03&col03#", StringComparison.OrdinalIgnoreCase))
+            return BatteryConnection.Wireless;
+        if (path.Contains("vid_35bb&pid_a225&mi_03&col02#", StringComparison.OrdinalIgnoreCase))
+            return BatteryConnection.Usb;
+        return BatteryConnection.None;
     }
 
-    private static bool TryPoll(string path, byte rid, out int level, out bool online)
+    public BatteryReading Poll()
     {
-        level = 0;
-        online = false;
+        var paths = EnumeratePaths();
+        BatteryReading usb = PollConnection(paths, BatteryConnection.Usb);
+        if (usb.State == LinkState.Ok) return usb;
+
+        BatteryReading wireless = PollConnection(paths, BatteryConnection.Wireless);
+        return wireless.State == LinkState.Ok || usb.State == LinkState.Disconnected ? wireless : usb;
+    }
+
+    private static BatteryReading PollConnection(
+        List<(string Path, BatteryConnection Connection)> paths, BatteryConnection connection)
+    {
+        var result = new BatteryReading(-1, LinkState.Disconnected);
+        ushort pid = connection == BatteryConnection.Usb ? UsbPid : WirelessPid;
+        foreach (var (path, candidate) in paths)
+        {
+            if (candidate != connection) continue;
+
+            if (result.State == LinkState.Disconnected)
+                result = new BatteryReading(-1, LinkState.Error, connection);
+
+            if (!MatchesDevice(path, pid) || !TryPoll(path, connection, out BatteryReading reading))
+                continue;
+
+            if (reading.State == LinkState.Ok) return reading;
+            result = reading;
+        }
+        return result;
+    }
+
+    private static bool TryPoll(string path, BatteryConnection connection, out BatteryReading reading)
+    {
+        reading = default;
 
         // 读（overlapped）与写（同步）各开一个句柄；每次轮询结束都关闭，不长期占用设备。
         IntPtr readHandle = Native.CreateFileW(
@@ -102,16 +100,24 @@ internal sealed class HecateHid
             return false;
         }
 
+        GCHandle pinned = default;
         try
         {
+            var query = new byte[ReportLength];
+            query[0] = connection == BatteryConnection.Usb ? UsbReportId : WirelessReportId;
+            query[1] = 0x35;
+            query[2] = 0xBB;
+            // USB 使用状态命令。无线延续已实测的全零载荷。
+            if (connection == BatteryConnection.Usb) query[3] = 0x01;
+
+            var report = new byte[ReportLength];
+            // 异步读取可能在 P/Invoke 返回后完成，缓冲区必须固定到 I/O 收尾。
+            pinned = GCHandle.Alloc(report, GCHandleType.Pinned);
+            IntPtr buffer = pinned.AddrOfPinnedObject();
+
             for (int attempt = 0; attempt < Attempts; attempt++)
             {
                 if (attempt > 0) Thread.Sleep(100);
-
-                var query = new byte[ReportLength];
-                query[0] = rid;
-                query[1] = 0x35;
-                query[2] = 0xBB;
 
                 if (!Native.WriteFile(
                         writeHandle, query, ReportLength, out uint written, IntPtr.Zero) ||
@@ -126,15 +132,9 @@ internal sealed class HecateHid
                     int remain = (int)(deadline - Environment.TickCount64);
                     if (remain <= 0) break;
 
-                    var report = new byte[ReportLength];
-                    int got = ReadReport(readHandle, readEvent, report, Math.Min(remain, ReadSliceMs));
-                    if (got <= 0) continue;
-
-                    if (!TryParseStatusReport(report, rid, out int value, out bool linked)) continue;
-
-                    level = value;
-                    online = linked;
-                    return true;
+                    int got = ReadReport(readHandle, readEvent, buffer, Math.Min(remain, ReadSliceMs));
+                    if (got < 0) break;
+                    if (TryParseStatusReport(report.AsSpan(0, got), connection, out reading)) return true;
                 }
             }
 
@@ -142,44 +142,50 @@ internal sealed class HecateHid
         }
         finally
         {
+            if (pinned.IsAllocated) pinned.Free();
             Native.CloseHandle(readEvent);
             Native.CloseHandle(readHandle);
             Native.CloseHandle(writeHandle);
         }
     }
 
-    /// <summary>
-    /// 校验并解析 op=0x0A 状态帧。online = 耳机链路是否在线；离线帧的 level 无意义，调用方必须忽略。
-    /// </summary>
-    internal static bool TryParseStatusReport(byte[] report, byte rid, out int level, out bool online)
+    internal static bool TryParseStatusReport(
+        ReadOnlySpan<byte> report, BatteryConnection connection, out BatteryReading reading)
     {
-        level = 0;
-        online = false;
+        reading = default;
+        if (report.Length < 7 || report[1] != 0x35 || report[2] != 0xBB || report[6] > 100)
+            return false;
 
-        // 严格校验：RID 回显 + 魔法 35 BB + op 0x0A + 链路标志 + 电量 0..100。
-        if (report[0] != rid || report[1] != 0x35 || report[2] != 0xBB) return false;
-        if (report[3] != 0x0A) return false;
+        if (connection == BatteryConnection.Wireless)
+        {
+            if (report[0] != WirelessReportId || report[3] != 0x0A || report[5] > 1) return false;
+            reading = report[5] == 0
+                ? new BatteryReading(-1, LinkState.Offline, connection)
+                : new BatteryReading(report[6], LinkState.Ok, connection);
+            return true;
+        }
 
-        // report[5] 是链路标志：0x01 = 耳机在线（此时 report[6] 才是电量），
-        // 0x00 = 耳机已关机/超出 2.4G 范围（此时 report[6] 恒为 0，不是 0% 电量，必须忽略）。
-        // 关机时接收器仍然回包，绝不能以「有没有回包 / byte[6]==0」判断连接。
-        byte link = report[5];
-        if (link != 0x00 && link != 0x01) return false;
+        if (connection != BatteryConnection.Usb || report[0] != UsbReportId || report[4] != 0 ||
+            report[3] < 3 || report[3] > report.Length - 4) return false;
 
-        int value = report[6];
-        if (value > 100) return false;
-
-        online = link == 0x01;
-        level = online ? value : 0;
+        // HECATE 系列的 USB 状态帧假设。G3 MAX 待实测，界面只在用户开启试用时采用。
+        BatteryPower power = report[3] >= 4 ? report[7] switch
+        {
+            0 => BatteryPower.Discharging,
+            1 => BatteryPower.Charging,
+            2 => BatteryPower.Full,
+            _ => BatteryPower.Unknown,
+        } : BatteryPower.Unknown;
+        reading = new BatteryReading(report[6], LinkState.Ok, connection, power);
         return true;
     }
 
-    private static int ReadReport(IntPtr handle, IntPtr readEvent, byte[] buffer, int timeoutMs)
+    private static int ReadReport(IntPtr handle, IntPtr readEvent, IntPtr buffer, int timeoutMs)
     {
         var overlapped = new Native.OVERLAPPED { hEvent = readEvent };
         Native.ResetEvent(readEvent);
 
-        if (Native.ReadFile(handle, buffer, (uint)buffer.Length, out uint got, ref overlapped))
+        if (Native.ReadFile(handle, buffer, ReportLength, out uint got, ref overlapped))
             return (int)got;
 
         int error = Marshal.GetLastWin32Error();
@@ -201,9 +207,9 @@ internal sealed class HecateHid
         return (int)got;
     }
 
-    private static List<string> EnumeratePaths()
+    private static List<(string Path, BatteryConnection Connection)> EnumeratePaths()
     {
-        var found = new List<string>();
+        var found = new List<(string, BatteryConnection)>();
         Guid guid = HidInterfaceGuid;
 
         IntPtr set = Native.SetupDiGetClassDevsW(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12);
@@ -239,11 +245,8 @@ internal sealed class HecateHid
                     string? path = ExtractWidePath(buffer, (int)required);
                     if (path == null) continue;
 
-                    if (path.IndexOf("vid_35bb&pid_a226", StringComparison.OrdinalIgnoreCase) < 0)
-                        continue;
-
-                    if (!IsVendorCollection(path)) continue;
-                    if (!found.Contains(path)) found.Add(path);
+                    BatteryConnection connection = ConnectionForPath(path);
+                    if (connection != BatteryConnection.None) found.Add((path, connection));
                 }
                 finally
                 {
@@ -256,7 +259,6 @@ internal sealed class HecateHid
             Native.SetupDiDestroyDeviceInfoList(set);
         }
 
-        found.Sort((a, b) => Rank(a).CompareTo(Rank(b)));
         return found;
     }
 
@@ -281,7 +283,7 @@ internal sealed class HecateHid
         return null;
     }
 
-    private static bool MatchesDevice(string path)
+    private static bool MatchesDevice(string path, ushort pid)
     {
         IntPtr handle = Native.CreateFileW(
             path, 0, Native.FILE_SHARE_READ_WRITE,
@@ -296,44 +298,11 @@ internal sealed class HecateHid
 
             if (!Native.HidD_GetAttributes(handle, ref attributes)) return false;
 
-            return attributes.VendorID == TargetVid && attributes.ProductID == TargetPid;
+            return attributes.VendorID == TargetVid && attributes.ProductID == pid;
         }
         finally
         {
             Native.CloseHandle(handle);
         }
-    }
-
-    private static bool IsVendorCollection(string path)
-    {
-        for (int i = 0; i < Collections.Length; i++)
-        {
-            if (path.IndexOf(Collections[i], StringComparison.OrdinalIgnoreCase) >= 0)
-                return true;
-        }
-
-        return false;
-    }
-
-    private static byte RidForPath(string path)
-    {
-        for (int i = 0; i < Collections.Length; i++)
-        {
-            if (path.IndexOf(Collections[i], StringComparison.OrdinalIgnoreCase) >= 0)
-                return CollectionRids[i];
-        }
-
-        return 0xD0;
-    }
-
-    private static int Rank(string path)
-    {
-        for (int i = 0; i < Collections.Length; i++)
-        {
-            if (path.IndexOf(Collections[i], StringComparison.OrdinalIgnoreCase) >= 0)
-                return i;
-        }
-
-        return 99;
     }
 }

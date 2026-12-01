@@ -84,8 +84,8 @@ NPS.HecateBattery/
 │   ├── Hardware/HecateDeviceNotifications.cs # HID 接口到达/移除通知
 │   ├── Rendering/PluginFont.cs       # 从宿主 FontConfig 取字体（不缓存、不 Dispose）
 │   └── UI/
-│       ├── HecateWidget.cs           # 灵动岛折叠态组件（耳机剪影 + 电池，三种样式）
-│       └── HecateDetailPage.cs       # 右键详情页（340×148 设计坐标，含样式切换）
+│   │   ├── HecateWidget.cs           # 灵动岛折叠态组件（六种样式）
+│   │   └── HecateDetailPage.cs       # 右键详情页（340×299 设计坐标）
 ├── docs/
 │   └── G3MAX_BATTERY_PROTOCOL.md     # 通用 G3MAX 电量获取协议说明（不绑定本项目）
 ├── releases/
@@ -100,29 +100,29 @@ NPS.HecateBattery/
 
 实现 `INotchPlugin` 和 `IDisposable`。`Initialize` 读回样式与查询模式，注册组件，并按模式挂刷新定时器；普通模式每 30 秒查询且不注册设备通知，增强模式每 5 秒查询并注册 HID 接口通知。初始查询投递到线程池（**不在 Initialize 里做 HID I/O**，最坏 1.5 s）。自动查询起点至少间隔当前模式周期；手动刷新沿用原有即时请求语义。查询结果写入不可变 `BatterySnapshot` 快照（`Volatile.Read/Write` 交接），状态或电量变化时调 `InvalidateWidgetLayout` 让宿主重测宽度。详情页模式与样式切换共用持久化设置文件。
 
-失败语义：`-3`（收到合法状态帧且 `byte[5]==0x00`，即耳机已关机/超出 2.4G 范围）是**明确状态**，立即切换到 `Offline`——岛上组件自动隐藏，不走防抖，也绝不显示 0%；开机重连后下一周期自动恢复显示。其余失败连续 2 次才把界面切到 `--`（避免偶发超时闪屏）。日志按状态去重。
+失败语义：收到合法的 2.4G 离线帧时立即切换到 `Offline` 并隐藏组件。同一连接短暂无响应时，两次失败后显示 `--`；USB 拔出后按新连接发布状态。
 
-低电量提醒：`level <= 20` 且比上次提醒值低 4 以上时 `PostReminder` 一条 5 秒提醒；回到 `> 25` 后重置。
+低电量提醒：`level <= 20` 且比上次提醒值低 4 以上时发出 5 秒提醒，回到 `> 25` 后重置。启用试用识别且状态为充电中时暂停低电量提醒。
 
 ### `src/Core/BatterySnapshot.cs`
 
-`LinkState`（Reading/Ok/Offline/Disconnected/Error；`Offline` = 收到合法离线帧、耳机关机/超出范围，组件自动隐藏）与 `BatterySnapshot(Level, State, UpdatedUtcTicks)` record。跨线程只传不可变快照，绘制层不加锁。
+`BatteryReading` 包含电量、`LinkState`、连接方式与供电状态。`BatterySnapshot` 加上更新时间供 UI 读取，后台和渲染线程之间传递不可变快照。
 
 ### `src/Core/PluginSettings.cs`
 
-`WidgetStyle` 枚举（Classic / Capsule / Minimal）、`PollingMode`（Normal / Enhanced）与 `SettingsStore`。两项设置共同持久化到 `%APPDATA%\NotchPeninsula\plugins\com.snow.hecatebattery\settings.json`；旧设置没有 `PollingMode` 字段时默认 Normal，读写异常安全回落默认值。
+`SettingsStore` 持久化六款样式、普通或增强查询模式，以及 USB 充电识别试用开关。旧设置缺少查询模式或试用开关时默认使用普通模式并关闭试用。
 
 ### `src/Hardware/NativeMethods.cs` 与 `src/Hardware/HecateHid.cs`
 
 Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必须声明为 `IntPtr`——写成 `uint` 会在 x64 下让 `hEvent` 偏移错位，所有 `ReadFile` 报 `ERROR_INVALID_HANDLE (6)`。
 
-`HecateHid.Poll` 返回值约定：`0..100` 成功（耳机在线）；`-1` 设备不存在；`-2` 设备在但无有效回包；`-3` 收到合法状态帧但 `byte[5]==0x00`（耳机已关机/超出 2.4G 范围，此时 `byte[6]` 不是电量）。查询/回包报文、校验规则（含 `report[5]` 链路标志）、时序参数（读窗 300 ms、重试 4×100 ms、轮询 ≥ 5 s）**一律以 `docs/G3MAX_BATTERY_PROTOCOL.md` 为准**，不要凭记忆改动协议常量。
+`HecateHid.Poll` 返回 `BatteryReading`。每轮先查目标 USB 接口，USB 未读到有效电量时再查 2.4G。查询报文、校验、超时和试用协议见 `docs/G3MAX_BATTERY_PROTOCOL.md`。
 
-增强模式用 `HecateDeviceNotifications` 监听 HID 类设备接口，只处理目标 VID/PID 的 `col03` 到达/移除事件；普通模式不注册。回调只提交刷新请求，不做 HID I/O；设备事件不能直接改变 `LinkState`。注册失败时增强模式继续使用 5 秒定时查询。模式切换会使旧定时与通知回调失效；注销通知不在刷新锁内进行。
+增强模式用 `HecateDeviceNotifications` 监听目标 USB 及 2.4G HID 接口到达和移除，只投递后台查询。注册失败时继续按 5 秒定时查询。模式切换使旧定时和通知回调失效；注销通知在刷新锁外进行。
 
-状态帧解析统一走 `HecateHid.TryParseStatusReport`（纯函数，不碰 Win32），它对离线帧有回归测试覆盖（`.ai-work/parse-test/` 本地工程链接源码运行，不入库）：核心断言是「离线帧绝不能被解析成在线 + 0% 电量」，改动解析逻辑前先跑一遍。
+`HecateHid.TryParseStatusReport` 按实际读取长度解析，可以脱离 Win32 用样本帧验证。2.4G 离线帧与合法 0% 电量有独立状态，USB 未识别的充电值保留为 `Unknown`。
 
-`CancelIo` 仅在「读请求与超时收尾在同一线程」的前提下安全；若改成跨线程读，换 `CancelIoEx`。
+`ReadFile` 的缓冲区固定到 I/O 收尾。`CancelIo` 与发起异步读取在同一线程，随后通过 `GetOverlappedResult` 等待操作结束。
 
 ### `src/Rendering/PluginFont.cs`
 
@@ -130,11 +130,11 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 ### `src/UI/HecateWidget.cs` 与 `src/UI/HecateDetailPage.cs`
 
-折叠态组件（含宿主 1px 两侧留白后槽位约 47–49 px 宽）造型为「左侧耳机剪影 + 右侧电池、数字内嵌电池内部」（宿主无 emoji 字体，耳机用 SkiaSharp 路径绘制剪影），组件宽度恒定、数字超宽（如 `100%`）时等比缩小，不随数字抖动。**宿主 2.1.0 AutoWidth 协议**：组件实现 `IAutoWidthWidget`，不再写 `MeasureWidth`——`Layout` 返回 `WidgetKit.Row(Icon(HeadsetW), Gap(Gap), Icon(bodyW + CapBlock))` 定宽盒子，宽度由宿主统一测量（内容向上取整 + 两侧 `AutoPadX` 留白）；`Draw` 用 `WidgetKit.ContentRect(rect)` 取内容区定位。宽度只有「恒定 / 0（隐藏）」两态，`WidthVaries` 保持默认 `false`（显示/隐藏即时切换，无收窄迟滞）。组件有三种样式（`WidgetStyle`）：**Classic**（白描边电池 + 进度填充）、**Capsule**（强调色 `#56C8FF` 胶囊描边 + 内衬染色）、**Minimal**（常态 55% 线框 + 92% 数字的低调细框，低电量恢复全亮度；耳机剪影同步改为线条描边）。切换链路：详情页 `OnAction("style.*")` → `SetWidgetStyle`（持久化 + `InvalidateWidgetLayout`）。
+折叠态在经典描边、彩色胶囊、极简细框之外增加液位耳机、环形电量、分段数显。每款通过 `WidgetKit` 申报固定宽度，预留闪电位置。`Draw` 通过 `WidgetKit.ContentRect` 定位，`100%` 超出数字区域时缩小字号。
 
 电量 ≤ 20% 用警示红 `#F05A5A`；耳机关机/超出范围（`Offline`）时 `Layout` 返回 `null`（0 宽）、`Draw` 直接返回，宿主据此自动隐藏组件（不占宽、不绘制、不可命中），开机重连后自动恢复；接收器异常显示灰色 `--`；左键触发一次手动刷新（线程池，不阻塞渲染），右键由宿主展开详情页。
 
-详情页按固定设计坐标 340×148 排版，绘制时按 `rect` 等比缩放——宿主展开动画期间 `rect` 是插值尺寸，不能拿它当排版基准。详情页右上角「刷新」按钮、底部「组件样式」三按钮（命中值 `style.classic` / `style.capsule` / `style.minimal`，选中态高亮描边）。组件槽位宽度被宿主缓存，任何影响宽度的状态变化（`Offline` ↔ 在线、样式切换改变电池主体宽）都必须触发 `InvalidateWidgetLayout`；数字内容（`96%` → `100%`、Ok → `--`）不影响宽度，无需通知。
+详情页按 340×299 的设计坐标排版，绘制和命中测试共用缩放和居中规则。六款样式分两行排列。开启「试用充电识别」后，USB 状态会标注「试验」，充电中在岛上显示闪电。
 
 ## 线程与生命周期约定
 
@@ -152,7 +152,7 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 ## HID 协议边界
 
-协议只对 **VID 0x35BB / PID 0xA226 的 G3 MAX 2.4G 接收器**负责。充电状态字段**未确认，禁止猜测实现**；要扩展前必须对照官方客户端在充电/未充电两种状态下抓包对比。完整报文表、反例集合、频率限制见 `docs/G3MAX_BATTERY_PROTOCOL.md`——该文档面向所有开发者，与宿主无关，改动协议行为时同步更新它。
+当前经过实机验证的是 **35BB:A226 的 G3 MAX 2.4G 接收器**。**35BB:A225 的 USB 直连**按候选协议读取。USB 充电映射只在用户开启试用时显示，转为默认行为前需对照官方客户端确认充电和充满的回包。改动协议行为时同步更新 `docs/G3MAX_BATTERY_PROTOCOL.md`。
 
 ## 项目引用与依赖
 

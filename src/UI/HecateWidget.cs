@@ -1,9 +1,5 @@
 // HecateWidget.cs
-// 折叠态组件：左侧耳机剪影 + 右侧电池，电量数字嵌在电池内部。
-// 三种样式（右键详情页可切换，见 HecateDetailPage）：
-//   Classic 方案 A · 经典描边 —— 描边电池 + 电量进度填充 + 常规数字；
-//   Capsule 方案 B · 彩色胶囊 —— 强调色胶囊电池 + 加粗同色数字，无进度填充；
-//   Minimal 方案 C · 极简细框 —— 线条耳机 + 细边框电池，无填充，最轻量。
+// 折叠态组件：三款传统电池样式，以及液位耳机、环形电量、分段数显。
 // 电量 ≤ 20% 或未连接时按既有规则变色/置灰；关机(Offline)整组件隐藏。
 // 只读不可变快照并绘制；宽度变化后由插件调用 InvalidateWidgetLayout 触发宿主重测。
 // 适配宿主 2.1.0 AutoWidth 协议：实现 IAutoWidthWidget，宽度由宿主按 Layout 盒子测量
@@ -19,8 +15,11 @@ internal sealed class HecateWidget : IAutoWidthWidget
     private const float HeadsetW = 15f;   // 耳机剪影宽
     private const float Gap = 5f;         // 耳机与电池间距
     private const float BodyH = 12.5f;    // 电池主体高（方案 A/B；C 为 11.5）
-    private const float CapBlock = 2.8f;  // 电池小帽区（三种样式统一：帽宽 + 间隙）
+    private const float CapBlock = 2.8f;  // 电池小帽区
     private const float Inset = 1.9f;     // 电池内部留白（数字与填充的内边界）
+    private const float ChargeWidth = 9f;
+    private const float GraphicWidth = 23f;
+    private const float NumberWidth = 33f;
 
     private readonly HecateBatteryPlugin _plugin;
     private readonly HecateDetailPage _detail;
@@ -43,13 +42,8 @@ internal sealed class HecateWidget : IAutoWidthWidget
         // 开机重连后轮询刷新快照并触发 InvalidateWidgetLayout，组件自动恢复显示。
         if (_plugin.Snapshot.State == LinkState.Offline) return null;
 
-        // "100%" 靠数字自适应缩放放进电池，因此各样式宽度恒定，不随电量抖动。
-        // 电池块 = 主体宽 + 右侧电极帽；两侧 1px 留白由宿主统一加（见 WidgetKit.AutoPadX）。
-        float bodyW = _plugin.Style == WidgetStyle.Minimal ? 22.5f : 24f;
-        return WidgetKit.Row(
-            WidgetKit.Icon(HeadsetW),
-            WidgetKit.Gap(Gap),
-            WidgetKit.Icon(bodyW + CapBlock));
+        // 各样式沿用固定宽度，并预留闪电位置。
+        return WidgetKit.Row(WidgetKit.Icon(ContentWidth(_plugin.Style)), WidgetKit.Icon(ChargeWidth));
     }
 
     public void Draw(SKCanvas canvas, SKRect rect, WidgetFrame frame)
@@ -66,22 +60,125 @@ internal sealed class HecateWidget : IAutoWidthWidget
         SKColor glyphColor = ColorFor(ok, low, frame).WithAlpha(frame.Alpha);
         float cy = rect.MidY + frame.TextOffsetY;
         float left = WidgetKit.ContentRect(rect).Left;
+        WidgetStyle style = _plugin.Style;
+        BatteryPower power = _plugin.DisplayPower(s);
 
-        DrawHeadset(canvas, left, cy, glyphColor, outline: _plugin.Style == WidgetStyle.Minimal);
+        if (style is WidgetStyle.Liquid or WidgetStyle.Ring or WidgetStyle.Segments)
+        {
+            DrawGraphic(canvas, left, cy, style, s, text, glyphColor, power, frame.Alpha);
+        }
+        else
+        {
+            DrawTraditional(canvas, left, cy, style, ok, s.Level, text, glyphColor, frame);
+        }
 
+        if (power == BatteryPower.Charging)
+            DrawChargeMark(canvas, left + ContentWidth(style) + 4.5f, cy, frame.Alpha);
+    }
+
+    private static float ContentWidth(WidgetStyle style) => style switch
+    {
+        WidgetStyle.Classic or WidgetStyle.Capsule => HeadsetW + Gap + 24f + CapBlock,
+        WidgetStyle.Minimal => HeadsetW + Gap + 22.5f + CapBlock,
+        _ => GraphicWidth + NumberWidth,
+    };
+
+    private static void DrawTraditional(SKCanvas canvas, float left, float cy, WidgetStyle style,
+        bool ok, int level, string text, SKColor glyphColor, WidgetFrame frame)
+    {
+        DrawHeadset(canvas, left, cy, glyphColor, outline: style == WidgetStyle.Minimal);
         float bx = left + HeadsetW + Gap;
-        switch (_plugin.Style)
+        switch (style)
         {
             case WidgetStyle.Capsule:
-                DrawCapsuleBattery(canvas, bx, cy, ok, s.Level, text, frame);
+                DrawCapsuleBattery(canvas, bx, cy, ok, level, text, frame);
                 break;
             case WidgetStyle.Minimal:
-                DrawMinimalBattery(canvas, bx, cy, ok, s.Level, text, frame);
+                DrawMinimalBattery(canvas, bx, cy, ok, level, text, frame);
                 break;
             default:
-                DrawClassicBattery(canvas, bx, cy, ok, s.Level, text, frame);
+                DrawClassicBattery(canvas, bx, cy, ok, level, text, frame);
                 break;
         }
+    }
+
+    private static void DrawGraphic(SKCanvas canvas, float left, float cy, WidgetStyle style,
+        BatterySnapshot snapshot, string text, SKColor glyphColor, BatteryPower power, byte alpha)
+    {
+        bool ok = snapshot.State == LinkState.Ok;
+        float fraction = ok ? snapshot.Level / 100f : 0f;
+        SKColor accent = ok && snapshot.Level > 20
+            ? (power is BatteryPower.Charging or BatteryPower.Full
+                ? HecateBatteryPlugin.ChargingColor : HecateBatteryPlugin.AccentColor).WithAlpha(alpha)
+            : glyphColor;
+        SKColor track = glyphColor.WithAlpha((byte)(alpha * 0.25f));
+        float graphicCenter = left + GraphicWidth / 2f;
+        float numberCenter = left + GraphicWidth + NumberWidth / 2f;
+
+        using var paint = new SKPaint { IsAntialias = true, StrokeCap = SKStrokeCap.Round };
+        switch (style)
+        {
+            case WidgetStyle.Liquid:
+                DrawHeadset(canvas, graphicCenter - HeadsetW / 2f, cy, accent, outline: true);
+                paint.Color = accent;
+                if (fraction > 0f)
+                {
+                    float height = 4.6f * fraction;
+                    canvas.DrawRoundRect(graphicCenter - 5.9f, cy + 4.8f - height, 1.8f, height, .7f, .7f, paint);
+                    canvas.DrawRoundRect(graphicCenter + 4.1f, cy + 4.8f - height, 1.8f, height, .7f, .7f, paint);
+                }
+                break;
+            case WidgetStyle.Ring:
+                paint.Style = SKPaintStyle.Stroke;
+                paint.StrokeWidth = 1.6f;
+                paint.Color = track;
+                const float radius = 8.5f;
+                canvas.DrawCircle(graphicCenter, cy, radius, paint);
+                if (fraction > 0f)
+                {
+                    paint.Color = accent;
+                    if (fraction >= 1f) canvas.DrawCircle(graphicCenter, cy, radius, paint);
+                    else canvas.DrawArc(new SKRect(graphicCenter - radius, cy - radius,
+                        graphicCenter + radius, cy + radius), -90f, fraction * 360f, false, paint);
+                }
+                canvas.Save();
+                canvas.Translate(graphicCenter, cy);
+                canvas.Scale(.74f);
+                DrawHeadset(canvas, -HeadsetW / 2f, 0f, glyphColor, outline: true);
+                canvas.Restore();
+                break;
+            case WidgetStyle.Segments:
+                DrawHeadset(canvas, graphicCenter - HeadsetW / 2f, cy, glyphColor, outline: true);
+                for (int i = 0; i < 4; i++)
+                {
+                    float x = numberCenter - 14f + i * 7.4f;
+                    float fill = Math.Clamp(fraction * 4f - i, 0f, 1f);
+                    paint.Color = track;
+                    canvas.DrawRoundRect(x, cy + 5f, 5.8f, 1.7f, .6f, .6f, paint);
+                    if (fill > 0f)
+                    {
+                        paint.Color = accent;
+                        canvas.DrawRoundRect(x, cy + 5f, 5.8f * fill, 1.7f, .6f, .6f, paint);
+                    }
+                }
+                DrawBatteryText(canvas, numberCenter, cy - 2.4f, NumberWidth, text, 12f, accent, fakeBold: true);
+                return;
+        }
+        DrawBatteryText(canvas, numberCenter, cy, NumberWidth, text, 11.8f, glyphColor, fakeBold: true);
+    }
+
+    private static void DrawChargeMark(SKCanvas canvas, float x, float y, byte alpha)
+    {
+        using var path = new SKPath();
+        path.MoveTo(x + 1.2f, y - 5f);
+        path.LineTo(x - 2.6f, y + .4f);
+        path.LineTo(x - .35f, y + .4f);
+        path.LineTo(x - 1.15f, y + 5f);
+        path.LineTo(x + 2.7f, y - .9f);
+        path.LineTo(x + .5f, y - .9f);
+        path.Close();
+        using var paint = new SKPaint { IsAntialias = true, Color = HecateBatteryPlugin.ChargingColor.WithAlpha(alpha) };
+        canvas.DrawPath(path, paint);
     }
 
     private static SKColor ColorFor(bool ok, bool low, WidgetFrame frame) => ok

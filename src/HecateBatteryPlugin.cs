@@ -15,6 +15,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     internal const int EnhancedPollSeconds = 5;
     internal static readonly SKColor WarningColor = new(0xF0, 0x5A, 0x5A);
     internal static readonly SKColor AccentColor = new(0x56, 0xC8, 0xFF);
+    internal static readonly SKColor ChargingColor = new(0x89, 0xDE, 0xB9);
 
     private readonly HecateHid _hid = new();
     private readonly object _refreshLock = new();
@@ -23,7 +24,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     private Timer? _delayedRefresh;
     private HecateDeviceNotifications? _deviceNotifications;
     private HecateWidget? _widget;
-    private BatterySnapshot _snapshot = new(-1, LinkState.Reading, 0);
+    private BatterySnapshot _snapshot = new(new BatteryReading(-1, LinkState.Reading), 0);
     private bool _polling;
     private bool _refreshPending;
     private bool _manualRefreshPending;
@@ -35,6 +36,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     private int _lastNotified = 101;
     private int _lastLoggedState = -1;
     private volatile PollingMode _pollingMode = PollingMode.Normal;
+    private volatile bool _experimentalUsbCharging;
 
     public string Id => "com.snow.hecatebattery";
     public string DisplayName => "HECATE 耳机电量";
@@ -47,6 +49,10 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     internal WidgetStyle Style { get; private set; } = WidgetStyle.Classic;
     internal PollingMode PollMode => _pollingMode;
     internal int PollSeconds => _pollingMode == PollingMode.Enhanced ? EnhancedPollSeconds : NormalPollSeconds;
+    internal bool ExperimentalUsbCharging => _experimentalUsbCharging;
+
+    internal BatteryPower DisplayPower(BatterySnapshot snapshot) =>
+        _experimentalUsbCharging ? snapshot.Reading.Power : BatteryPower.Unknown;
 
     public void Initialize(IPluginHost host)
     {
@@ -54,6 +60,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
 
         Style = SettingsStore.Load();
         _pollingMode = SettingsStore.LoadPollingMode();
+        _experimentalUsbCharging = SettingsStore.LoadExperimentalUsbCharging();
 
         _widget = new HecateWidget(this);
         host.RegisterWidget(_widget);
@@ -63,7 +70,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         // 不订阅 FontConfig.Changed：宿主 2.1.0 起换字体会自行重测插件宽度，
         // 且本组件 Layout 全部是定宽盒子，与字体无关（绘制字体每帧现取）。
 
-        // 不要在 Initialize 里做 HID I/O（最坏 1.5 s）；投递到线程池。
+        // HID I/O 投递到后台线程。
         SchedulePoll();
     }
 
@@ -120,59 +127,50 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
 
     private void DoPoll()
     {
-        int level = _hid.Poll(out bool present);
+        BatteryReading reading = _hid.Poll();
         if (Volatile.Read(ref _disposed) != 0) return;
 
-        if (level >= 0)
+        if (reading.State == LinkState.Ok)
         {
             _failures = 0;
-            BatterySnapshot previous = Snapshot;
-            Volatile.Write(ref _snapshot, new BatterySnapshot(level, LinkState.Ok, DateTime.UtcNow.Ticks));
-            if (previous.State != LinkState.Ok || previous.Level != level)
-                TryInvalidateLayout();
-
-            LogState(0, "已连接，电量 " + level + "%");
-            MaybeNotifyLow(level);
+            Publish(reading);
+            LogState(0, "已连接，电量 " + reading.Level + "%");
+            if (!_experimentalUsbCharging || reading.Power != BatteryPower.Charging)
+                MaybeNotifyLow(reading.Level);
         }
-        else if (level == -3)
+        else if (reading.State == LinkState.Offline)
         {
-            // 接收器明确报告耳机离线（合法状态帧 byte[5]==0x00，不是 0% 电量）：
-            // 立即切换到 Offline（组件自动隐藏），不走「连续 2 次失败」防抖。
             _failures = 0;
-            bool changed = Snapshot.State != LinkState.Offline;
-            Volatile.Write(ref _snapshot, new BatterySnapshot(-1, LinkState.Offline, DateTime.UtcNow.Ticks));
-            if (changed) TryInvalidateLayout();
-
+            Publish(reading);
             LogState(4, "耳机已关机或超出 2.4G 范围，岛上组件已自动隐藏");
         }
         else
         {
             _failures++;
-            if (_failures >= 2)
+            // 拔掉 USB 后立即清除 USB 状态，同一接口短暂无响应仍保留原有两次防抖。
+            if (_failures >= 2 ||
+                (Snapshot.Connection == BatteryConnection.Usb && reading.Connection != BatteryConnection.Usb))
             {
-                var next = new BatterySnapshot(
-                    -1,
-                    present ? LinkState.Error : LinkState.Disconnected,
-                    DateTime.UtcNow.Ticks);
-
-                bool changed = Snapshot.State != next.State;
-                Volatile.Write(ref _snapshot, next);
-                if (changed) TryInvalidateLayout();
-
-                LogState(present ? 2 : 1, present ? "设备存在但无响应" : "未检测到接收器");
+                Publish(reading);
+                bool present = reading.State == LinkState.Error;
+                LogState(present ? 2 : 1, present ? "设备存在但无响应" : "未检测到耳机或接收器");
             }
         }
     }
 
+    private void Publish(BatteryReading reading)
+    {
+        BatteryReading previous = Snapshot.Reading;
+        Volatile.Write(ref _snapshot, new BatterySnapshot(reading, DateTime.UtcNow.Ticks));
+        if (previous != reading) TryInvalidateLayout();
+    }
+
     private void HandleFailure(Exception ex)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         _failures++;
         if (_failures >= 2)
-        {
-            bool changed = Snapshot.State != LinkState.Error;
-            Volatile.Write(ref _snapshot, new BatterySnapshot(-1, LinkState.Error, DateTime.UtcNow.Ticks));
-            if (changed) TryInvalidateLayout();
-        }
+            Publish(new BatteryReading(-1, LinkState.Error));
 
         if (_lastLoggedState != 3)
         {
@@ -212,14 +210,24 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         if (Style == style) return;
 
         Style = style;
-        SettingsStore.Save(style, _pollingMode);
+        SettingsStore.Save(style, _pollingMode, _experimentalUsbCharging);
         TryInvalidateLayout();
         LogState(5, "组件样式已切换为 " + (style switch
         {
             WidgetStyle.Capsule => "彩色胶囊",
             WidgetStyle.Minimal => "极简细框",
+            WidgetStyle.Liquid => "液位耳机",
+            WidgetStyle.Ring => "环形电量",
+            WidgetStyle.Segments => "分段数显",
             _ => "经典描边",
         }));
+    }
+
+    internal void ToggleExperimentalUsbCharging()
+    {
+        _experimentalUsbCharging = !_experimentalUsbCharging;
+        SettingsStore.Save(Style, _pollingMode, _experimentalUsbCharging);
+        TryInvalidateLayout();
     }
 
     internal void SetPollingMode(PollingMode mode)
@@ -227,7 +235,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         if (_pollingMode == mode) return;
 
         ConfigureAutomaticRefresh(mode);
-        SettingsStore.Save(Style, mode);
+        SettingsStore.Save(Style, mode, _experimentalUsbCharging);
         TryInvalidateLayout();
         LogState(6, "查询模式已切换为 " + (mode == PollingMode.Enhanced ? "增强模式" : "普通模式"));
     }

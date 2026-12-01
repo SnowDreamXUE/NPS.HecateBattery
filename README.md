@@ -1,17 +1,18 @@
 # NPS.HecateBattery
 
-NotchPeninsula 的 HECATE G3 MAX 耳机电量插件，把「G3 MAX 通过 2.4G 接收器连接时的电量」显示在灵动岛上。项目以 C# 编写，当前版本为 **1.5.0**，插件 ID 为 `com.snow.hecatebattery`。
+NotchPeninsula 的 HECATE G3 MAX 耳机电量插件。项目以 C# 编写，已发布版本为 **1.5.0**，插件 ID 为 `com.snow.hecatebattery`。
 
 ## 功能
 
-- 岛上组件为「左侧耳机剪影 + 右侧电池」造型，电量数字显示在电池内部；电量 ≤ 20% 变警示红。
-- 组件提供三种可选样式：**经典描边**、**彩色胶囊**、**极简细框**，在详情页「组件样式」区一键切换，选择持久化到 `%APPDATA%`，重启后保留。
+- 岛上组件显示耳机图标和电量百分比，电量 ≤ 20% 时用警示红。
+- 组件提供六种可选样式：**经典描边**、**彩色胶囊**、**极简细框**、**液位耳机**、**环形电量**、**分段数显**。在详情页「组件样式」区切换，重启后保留选择。
+- 开发分支增加了 G3 MAX USB 有线电量读取，待真机验证。有线读取有效时优先显示 USB 电量，否则回退到 2.4G。详情页可开启「试用充电识别」，试验状态会标记为「试验」，显示充电中时岛上会出现闪电。
 - 耳机关机或超出 2.4G 范围时组件**自动隐藏**（按协议链路标志判定，不会误显示 0%）；开机重连后按当前查询模式自动恢复。接收器未插入或无响应时显示 `--`。
-- 提供普通模式（每 30 秒查询）与增强模式（每 5 秒查询并监听接收器 HID 接口到达/移除）；左键点击组件可手动刷新。增强模式查询更频繁，可能触发异常连接播报，但原因尚未证实。
+- 提供普通模式（每 30 秒查询）与增强模式（每 5 秒查询并监听有线及无线 HID 接口到达、移除）；左键点击组件可手动刷新。增强模式查询更频繁，可能触发异常连接播报，但原因尚未证实。
 - 右键展开详情页：大号电量、状态说明（已连接 / 耳机已关机或超出范围 / 未连接 / 设备无响应 / 正在读取）、电量进度条、组件样式切换、上次更新时间，右上角「刷新」按钮。
-- 电量 ≤ 20% 时弹一条 5 秒低电量提醒；回到 25% 以上后重新武装，不会反复打扰。
+- 电量 ≤ 20% 时弹一条 5 秒低电量提醒。启用试用识别且显示充电中时暂停提醒。
 - 与官方 HECATE 客户端可同时运行（各自打开设备句柄，偶发被抢占靠重试兜底）。
-- 唯一的用户设置是组件样式，持久化到 `%APPDATA%\NotchPeninsula\plugins\com.snow.hecatebattery\settings.json`；读写失败安全，不影响电量显示。
+- 组件样式、查询模式和充电识别试用开关持久化到 `%APPDATA%\NotchPeninsula\plugins\com.snow.hecatebattery\settings.json`。旧设置缺少试用开关时默认关闭。
 
 ## 电量获取原理
 
@@ -30,7 +31,7 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件，把「G3 MAX 通过 2.4G �
 
 ## 硬件要求
 
-- HECATE G3 MAX 耳机 + 其 2.4G 无线接收器（USB VID `35BB` / PID `A226`），仅支持 2.4G 模式；有线模式与其它型号不保证。
+- HECATE G3 MAX 耳机和 2.4G 无线接收器（`35BB:A226`）。开发分支另尝试读取 G3 MAX USB 直连（`35BB:A225`），随仓库分发的 1.5.0 DLL 支持 2.4G。
 - Windows 10/11 x64。
 
 ## 项目结构
@@ -38,13 +39,13 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件，把「G3 MAX 通过 2.4G �
 | 文件 | 职责 |
 | --- | --- |
 | `src/HecateBatteryPlugin.cs` | 插件入口：组件注册、模式化查询调度、低电量提醒、样式切换、生命周期 |
-| `src/Hardware/HecateDeviceNotifications.cs` | 接收器 HID 接口到达/移除通知，仅触发后台重查 |
+| `src/Hardware/HecateDeviceNotifications.cs` | 有线及无线 HID 接口到达/移除通知，触发后台重查 |
 | `src/Core/BatterySnapshot.cs` | 链路状态与不可变电量快照（跨线程交接） |
 | `src/Core/PluginSettings.cs` | 组件样式、查询模式与 `%APPDATA%` 设置持久化（失败安全） |
 | `src/Hardware/NativeMethods.cs` | Win32 P/Invoke 声明（kernel32 / setupapi / hid） |
 | `src/Hardware/HecateHid.cs` | HID 设备枚举、查询报文、回包校验与解析 |
 | `src/Rendering/PluginFont.cs` | 从宿主取得当前字体（不缓存、不释放） |
-| `src/UI/HecateWidget.cs` | 灵动岛折叠态组件（耳机剪影 + 电池内嵌百分比，三种样式） |
+| `src/UI/HecateWidget.cs` | 灵动岛折叠态组件（六种样式、百分比和充电标记） |
 | `src/UI/HecateDetailPage.cs` | 右键详情页（大号电量、进度条、状态、样式切换与刷新按钮） |
 | `docs/G3MAX_BATTERY_PROTOCOL.md` | 通用 G3MAX 电量获取协议说明（面向所有开发者） |
 | `NPS.HecateBattery.csproj` | 目标框架、宿主项目引用和编译依赖 |
