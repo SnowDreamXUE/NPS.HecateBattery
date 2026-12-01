@@ -42,9 +42,7 @@ internal sealed class HecateDeviceNotifications : IDisposable
             // CM_NOTIFY_EVENT_DATA.u.DeviceInterface.SymbolicLink starts after type, reserved and GUID.
             string? path = Marshal.PtrToStringUni(
                 IntPtr.Add(eventData, 24), ((int)eventDataSize - 24) / 2);
-            if (path != null &&
-                path.Contains("vid_35bb&pid_a226", StringComparison.OrdinalIgnoreCase) &&
-                path.Contains("col03", StringComparison.OrdinalIgnoreCase))
+            if (path != null && HecateHid.ConnectionForPath(path) != BatteryConnection.None)
                 _onChanged();
         }
         catch { }

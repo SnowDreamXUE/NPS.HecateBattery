@@ -19,6 +19,9 @@ internal enum WidgetStyle
 
     /// <summary>方案 C · 极简细框：线条耳机 + 细边框电池，无填充，最轻量。</summary>
     Minimal,
+    Liquid,
+    Ring,
+    Segments,
 }
 
 internal enum PollingMode
@@ -31,6 +34,7 @@ internal sealed class PluginSettings
 {
     public string WidgetStyle { get; set; } = "classic";
     public string PollingMode { get; set; } = "normal";
+    public bool ExperimentalUsbCharging { get; set; }
 }
 
 internal static class SettingsStore
@@ -54,6 +58,9 @@ internal static class SettingsStore
                 {
                     "capsule" => WidgetStyle.Capsule,
                     "minimal" => WidgetStyle.Minimal,
+                    "liquid" => WidgetStyle.Liquid,
+                    "ring" => WidgetStyle.Ring,
+                    "segments" => WidgetStyle.Segments,
                     _ => WidgetStyle.Classic,
                 };
             }
@@ -82,7 +89,24 @@ internal static class SettingsStore
         }
     }
 
-    public static void Save(WidgetStyle style, PollingMode pollingMode)
+    public static bool LoadExperimentalUsbCharging()
+    {
+        try
+        {
+            lock (Gate)
+            {
+                if (!System.IO.File.Exists(SettingsPath)) return false;
+                var settings = JsonSerializer.Deserialize<PluginSettings>(System.IO.File.ReadAllText(SettingsPath));
+                return settings?.ExperimentalUsbCharging == true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void Save(WidgetStyle style, PollingMode pollingMode, bool experimentalUsbCharging)
     {
         try
         {
@@ -94,12 +118,20 @@ internal static class SettingsStore
                 {
                     WidgetStyle.Capsule => "capsule",
                     WidgetStyle.Minimal => "minimal",
+                    WidgetStyle.Liquid => "liquid",
+                    WidgetStyle.Ring => "ring",
+                    WidgetStyle.Segments => "segments",
                     _ => "classic",
                 };
                 string mode = pollingMode == PollingMode.Enhanced ? "enhanced" : "normal";
                 System.IO.File.WriteAllText(
                     SettingsPath,
-                    JsonSerializer.Serialize(new PluginSettings { WidgetStyle = name, PollingMode = mode }));
+                    JsonSerializer.Serialize(new PluginSettings
+                    {
+                        WidgetStyle = name,
+                        PollingMode = mode,
+                        ExperimentalUsbCharging = experimentalUsbCharging,
+                    }));
             }
         }
         catch
