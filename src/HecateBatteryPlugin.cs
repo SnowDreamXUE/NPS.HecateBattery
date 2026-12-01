@@ -40,7 +40,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
 
     public string Id => "com.snow.hecatebattery";
     public string DisplayName => "HECATE 耳机电量";
-    public string Version => "1.5.0";
+    public string Version => "1.6.0";
     public string Author => "SnowDream";
 
     internal BatterySnapshot Snapshot => Volatile.Read(ref _snapshot);

@@ -165,13 +165,8 @@ internal sealed class HecateHid
                 return true;
             }
 
-            // G3 MAX 实测，同电量插拔外置充电线时只有第 7 字节在 0 和 1 之间切换。
-            BatteryPower wirelessPower = report.Length >= 8 && report[4] == 0 ? report[7] switch
-            {
-                0 => BatteryPower.Discharging,
-                1 => BatteryPower.Charging,
-                _ => BatteryPower.Unknown,
-            } : BatteryPower.Unknown;
+            BatteryPower wirelessPower = report.Length >= 8 && report[4] == 0
+                ? ParsePowerState(report[7]) : BatteryPower.Unknown;
             reading = new BatteryReading(report[6], LinkState.Ok, connection, wirelessPower);
             return true;
         }
@@ -180,16 +175,19 @@ internal sealed class HecateHid
             report[3] < 3 || report[3] > report.Length - 4) return false;
 
         // HECATE 系列的 USB 状态帧假设。G3 MAX 待实测，界面只在用户开启试用时采用。
-        BatteryPower power = report[3] >= 4 ? report[7] switch
-        {
-            0 => BatteryPower.Discharging,
-            1 => BatteryPower.Charging,
-            2 => BatteryPower.Full,
-            _ => BatteryPower.Unknown,
-        } : BatteryPower.Unknown;
+        BatteryPower power = report[3] >= 4 ? ParsePowerState(report[7]) : BatteryPower.Unknown;
         reading = new BatteryReading(report[6], LinkState.Ok, connection, power);
         return true;
     }
+
+    private static BatteryPower ParsePowerState(byte value) => value switch
+    {
+        0 => BatteryPower.Discharging,
+        1 => BatteryPower.Charging,
+        // 参照 G5 MAX 系列协议，G3 MAX 充满编码待验证。
+        2 => BatteryPower.Full,
+        _ => BatteryPower.Unknown,
+    };
 
     private static int ReadReport(IntPtr handle, IntPtr readEvent, IntPtr buffer, int timeoutMs)
     {

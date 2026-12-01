@@ -74,15 +74,13 @@ internal sealed class HecateDetailPage : IDetailPage
         string status = s.State switch
         {
             LinkState.Reading => "正在读取…",
-            LinkState.Ok when s.Connection == BatteryConnection.Usb => power switch
+            LinkState.Ok => power switch
             {
-                BatteryPower.Charging => "充电中（试验）",
-                BatteryPower.Full => "已充满（试验）",
-                BatteryPower.Discharging => "未充电（试验）",
+                BatteryPower.Charging => "充电中",
+                BatteryPower.Full => "已充满",
+                BatteryPower.Discharging => "未充电",
                 _ => "充电状态未知",
             },
-            LinkState.Ok when power == BatteryPower.Charging => "充电中",
-            LinkState.Ok => "耳机已连接",
             LinkState.Offline => "耳机已关机或超出范围",
             LinkState.Disconnected => "请连接 USB 线或 2.4G 接收器",
             _ => "设备无响应",
@@ -133,8 +131,8 @@ internal sealed class HecateDetailPage : IDetailPage
             DrawStyleButton(canvas, option.Rect, option.Label, _plugin.Style == option.Style,
                 mainColor, subColor, alpha);
 
-        DrawText(canvas, "USB 充电状态（待验证）", 18f, 267f, 10.5f, false, subColor);
-        DrawStyleButton(canvas, UsbChargingButton, _plugin.ExperimentalUsbCharging ? "关闭试验识别" : "试用充电识别",
+        DrawText(canvas, "USB 充电识别", 18f, 267f, 10.5f, false, subColor);
+        DrawStyleButton(canvas, UsbChargingButton, _plugin.ExperimentalUsbCharging ? "关闭识别" : "开启识别",
             _plugin.ExperimentalUsbCharging, mainColor, subColor, alpha);
 
         string when = "—";
