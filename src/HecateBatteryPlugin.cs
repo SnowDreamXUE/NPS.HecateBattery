@@ -51,8 +51,10 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     internal int PollSeconds => _pollingMode == PollingMode.Enhanced ? EnhancedPollSeconds : NormalPollSeconds;
     internal bool ExperimentalUsbCharging => _experimentalUsbCharging;
 
-    internal BatteryPower DisplayPower(BatterySnapshot snapshot) =>
-        _experimentalUsbCharging ? snapshot.Reading.Power : BatteryPower.Unknown;
+    internal BatteryPower DisplayPower(BatteryReading reading) =>
+        reading.Connection == BatteryConnection.Usb && !_experimentalUsbCharging
+            ? BatteryPower.Unknown
+            : reading.Power;
 
     public void Initialize(IPluginHost host)
     {
@@ -135,8 +137,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
             _failures = 0;
             Publish(reading);
             LogState(0, "已连接，电量 " + reading.Level + "%");
-            if (!_experimentalUsbCharging || reading.Power != BatteryPower.Charging)
-                MaybeNotifyLow(reading.Level);
+            MaybeNotifyLow(reading.Level, DisplayPower(reading));
         }
         else if (reading.State == LinkState.Offline)
         {
@@ -179,9 +180,9 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         }
     }
 
-    private void MaybeNotifyLow(int level)
+    private void MaybeNotifyLow(int level, BatteryPower power)
     {
-        if (level <= 20 && level < _lastNotified - 4)
+        if (power != BatteryPower.Charging && level <= 20 && level < _lastNotified - 4)
         {
             _lastNotified = level;
             try

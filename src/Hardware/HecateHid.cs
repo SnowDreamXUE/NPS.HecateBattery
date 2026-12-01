@@ -159,9 +159,20 @@ internal sealed class HecateHid
         if (connection == BatteryConnection.Wireless)
         {
             if (report[0] != WirelessReportId || report[3] != 0x0A || report[5] > 1) return false;
-            reading = report[5] == 0
-                ? new BatteryReading(-1, LinkState.Offline, connection)
-                : new BatteryReading(report[6], LinkState.Ok, connection);
+            if (report[5] == 0)
+            {
+                reading = new BatteryReading(-1, LinkState.Offline, connection);
+                return true;
+            }
+
+            // G3 MAX 实测，同电量插拔外置充电线时只有第 7 字节在 0 和 1 之间切换。
+            BatteryPower wirelessPower = report.Length >= 8 && report[4] == 0 ? report[7] switch
+            {
+                0 => BatteryPower.Discharging,
+                1 => BatteryPower.Charging,
+                _ => BatteryPower.Unknown,
+            } : BatteryPower.Unknown;
+            reading = new BatteryReading(report[6], LinkState.Ok, connection, wirelessPower);
             return true;
         }
 

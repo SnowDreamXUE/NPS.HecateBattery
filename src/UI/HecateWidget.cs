@@ -61,7 +61,7 @@ internal sealed class HecateWidget : IAutoWidthWidget
         float cy = rect.MidY + frame.TextOffsetY;
         float left = WidgetKit.ContentRect(rect).Left;
         WidgetStyle style = _plugin.Style;
-        BatteryPower power = _plugin.DisplayPower(s);
+        BatteryPower power = _plugin.DisplayPower(s.Reading);
 
         if (style is WidgetStyle.Liquid or WidgetStyle.Ring or WidgetStyle.Segments)
         {

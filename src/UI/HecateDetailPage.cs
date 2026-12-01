@@ -70,7 +70,7 @@ internal sealed class HecateDetailPage : IDetailPage
             : subColor;
         DrawText(canvas, big, 18f, 81f, 32f, true, bigColor);
 
-        BatteryPower power = _plugin.DisplayPower(s);
+        BatteryPower power = _plugin.DisplayPower(s.Reading);
         string status = s.State switch
         {
             LinkState.Reading => "正在读取…",
@@ -81,6 +81,7 @@ internal sealed class HecateDetailPage : IDetailPage
                 BatteryPower.Discharging => "未充电（试验）",
                 _ => "充电状态未知",
             },
+            LinkState.Ok when power == BatteryPower.Charging => "充电中",
             LinkState.Ok => "耳机已连接",
             LinkState.Offline => "耳机已关机或超出范围",
             LinkState.Disconnected => "请连接 USB 线或 2.4G 接收器",
