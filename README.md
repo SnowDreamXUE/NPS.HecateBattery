@@ -20,6 +20,13 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件。项目以 C# 编写，当�
 
 完整的报文格式、校验规则、时序参数、已验证的反例与 Win32 实现要点整理在 **[docs/G3MAX_BATTERY_PROTOCOL.md](docs/G3MAX_BATTERY_PROTOCOL.md)** —— 这是一份**通用协议文档**，不绑定本项目，任何语言、任何软件（托盘程序、脚本、其它插件）都可以按它自行实现 G3 MAX 电量读取。
 
+### 参考项目与资料
+
+- **Octans（s0ng1v）的 HECATE 协议实现**提供了 G3 MAX USB 直连的接口和查询命令，也启发了对电量与 LED 集合的筛选。「已充满」沿用其 G5 MAX 系列映射，读取状态帧 `report[7] == 0x02`，该值待 G3 MAX 真机验证。 [Octans 仓库](https://github.com/s0ng1v/Octans) · [HID 接口筛选](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2725-L2778) · [查询与状态解析](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2470-L2518) · [G5 MAX 报文样本和测试](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/tests/test_engine.c#L1641-L1681)
+- **Octans 的电量样式**启发了本插件的三个新增选项。液位耳机参考 Octans 的液位填充，环形电量参考 Nebula 的进度环，分段数显参考 Pulsar 的醒目数字和分段刻度。三款均按灵动岛的横向空间用 SkiaSharp 绘制。 [Octans 托盘样式](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/ui/ui_tray.cpp#L223-L524) · [Octans 面板样式](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/ui/ui_panel.cpp#L1118-L1235) · [本插件绘制实现](src/UI/HecateWidget.cs)
+- **HECATE 官方客户端配置与 G3 MAX 实机抓包**提供了无线协议依据。客户端的 `015_g3max.json` 指向 `mi_03&col03`，实机回包确认了 2.4G 链路标志、电量字段，以及 `report[7]` 的 `0x00`（未充电）和 `0x01`（充电中）。 [G3 MAX 协议与实测记录](docs/G3MAX_BATTERY_PROTOCOL.md)
+- **NotchPeninsula 2.2.3 的插件 API**提供组件注册、详情页与 AutoWidth 布局契约。插件使用宿主提供的 SkiaSharp 运行时绘制界面。 [NotchPeninsula 宿主仓库](https://github.com/GEORGEWWWU/NotchPeninsula) · [2.2.3 插件 API 文档](https://github.com/GEORGEWWWU/NotchPeninsula/blob/NPS-v2.2.3/NPS_PluginsAPI.md) · [SkiaSharp 仓库](https://github.com/mono/SkiaSharp)
+
 ## 安装（无需本机编译）
 
 安装需要一份与目标 NotchPeninsula 版本兼容的预编译 `NPS.HecateBattery.dll`，可直接从本仓库 `releases/` 目录获取；仓库同时提供全部源代码。
