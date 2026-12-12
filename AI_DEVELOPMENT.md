@@ -110,13 +110,13 @@ NPS.HecateBattery/
 
 ### `src/Core/PluginSettings.cs`
 
-`SettingsStore` 持久化六款样式、普通或增强查询模式，以及 USB 充电识别试用开关。旧设置缺少查询模式或试用开关时默认使用普通模式并关闭试用。
+`SettingsStore` 持久化六款样式、普通或增强查询模式，以及 USB 充电识别开关。旧设置缺少查询模式或充电识别开关时默认使用普通模式并关闭 USB 充电识别。
 
 ### `src/Hardware/NativeMethods.cs` 与 `src/Hardware/HecateHid.cs`
 
 Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必须声明为 `IntPtr`——写成 `uint` 会在 x64 下让 `hEvent` 偏移错位，所有 `ReadFile` 报 `ERROR_INVALID_HANDLE (6)`。
 
-`HecateHid.Poll` 返回 `BatteryReading`。每轮先查目标 USB 接口，USB 未读到有效电量时再查 2.4G。查询报文、校验、超时和试用协议见 `docs/G3MAX_BATTERY_PROTOCOL.md`。
+`HecateHid.Poll` 返回 `BatteryReading`。每轮先查目标 USB 接口，USB 未读到有效电量时再查 2.4G。查询报文、校验、超时和 USB 充电识别说明见 `docs/G3MAX_BATTERY_PROTOCOL.md`。
 
 增强模式用 `HecateDeviceNotifications` 监听目标 USB 及 2.4G HID 接口到达和移除，只投递后台查询。注册失败时继续按 5 秒定时查询。模式切换使旧定时和通知回调失效；注销通知在刷新锁外进行。
 
@@ -134,7 +134,7 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 电量 ≤ 20% 用警示红 `#F05A5A`；耳机关机/超出范围（`Offline`）时 `Layout` 返回 `null`（0 宽）、`Draw` 直接返回，宿主据此自动隐藏组件（不占宽、不绘制、不可命中），开机重连后自动恢复；接收器异常显示灰色 `--`；左键触发一次手动刷新（线程池，不阻塞渲染），右键由宿主展开详情页。
 
-详情页按 340×299 的设计坐标排版，绘制和命中测试共用缩放和居中规则。六款样式分两行排列。2.4G 自动显示充电状态，USB 充电试用与之独立。显示充电中时，岛上组件会绘制闪电。
+详情页按 340×299 的设计坐标排版，绘制和命中测试共用缩放和居中规则。六款样式分两行排列。2.4G 自动显示充电状态，USB 充电识别开关与之独立。显示充电中时，岛上组件会绘制闪电。
 
 ## 线程与生命周期约定
 
@@ -152,7 +152,7 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 ## HID 协议边界
 
-**35BB:A226 的 G3 MAX 2.4G 接收器**已实测电量、离线以及外接电源充电。**35BB:A225 的 USB 直连**已有设备识别反馈，USB 充电映射仍需对照官方客户端确认。改动协议行为时同步更新 `docs/G3MAX_BATTERY_PROTOCOL.md`。
+**35BB:A226 的 G3 MAX 2.4G 接收器**已实测电量、离线、外接电源充电和 100% 已充满显示。满电时没有留存完整原始帧。**35BB:A225 的 USB 直连**已确认电量读取、连接、充电中和已充满均正常显示，2026-12-12 用户补充确认，完整 USB 状态原始帧尚未留档。改动协议行为时同步更新 `docs/G3MAX_BATTERY_PROTOCOL.md`。
 
 ## 项目引用与依赖
 

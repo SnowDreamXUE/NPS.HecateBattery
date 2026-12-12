@@ -6,7 +6,7 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件。项目以 C# 编写，当�
 
 - 岛上组件显示耳机图标和电量百分比，电量 ≤ 20% 时用警示红。
 - 组件提供六种可选样式：**经典描边**、**彩色胶囊**、**极简细框**、**液位耳机**、**环形电量**、**分段数显**。在详情页「组件样式」区切换，重启后保留选择。
-- 支持 G3 MAX USB 有线和 2.4G 电量读取。有线读取有效时优先显示 USB 电量，否则回退到 2.4G。充电中时组件显示闪电，详情页显示充电状态。USB 模式可在详情页开启充电识别。
+- 支持 G3 MAX USB 有线和 2.4G 电量读取。有线读取有效时优先显示 USB 电量，否则回退到 2.4G。两种模式的充电状态均已获实机确认，USB 模式的连接、充电中和已充满均正常显示。充电中时组件显示闪电，详情页显示充电状态。USB 模式可在详情页开启充电识别。
 - 耳机关机或超出 2.4G 范围时组件**自动隐藏**（按协议链路标志判定，不会误显示 0%）；开机重连后按当前查询模式自动恢复。接收器未插入或无响应时显示 `--`。
 - 提供普通模式（每 30 秒查询）与增强模式（每 5 秒查询并监听有线及无线 HID 接口到达、移除）；左键点击组件可手动刷新。增强模式查询更频繁，可能触发异常连接播报，但原因尚未证实。
 - 右键展开详情页：大号电量、状态说明（已连接 / 耳机已关机或超出范围 / 未连接 / 设备无响应 / 正在读取）、电量进度条、组件样式切换、上次更新时间，右上角「刷新」按钮。
@@ -22,7 +22,8 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件。项目以 C# 编写，当�
 
 ### 参考项目与资料
 
-- **Octans（s0ng1v）的 HECATE 协议实现**提供了 G3 MAX USB 直连的接口和查询命令，也启发了对电量与 LED 集合的筛选。「已充满」沿用其 G5 MAX 系列映射，读取状态帧 `report[7] == 0x02`，该值待 G3 MAX 真机验证。 [Octans 仓库](https://github.com/s0ng1v/Octans) · [HID 接口筛选](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2725-L2778) · [查询与状态解析](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2470-L2518) · [G5 MAX 报文样本和测试](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/tests/test_engine.c#L1641-L1681)
+- **G3 MAX 2.4G 电量与充电字段**来自 HECATE 官方客户端配置、G3 MAX 实机查询和原始回包对照。87% 时插拔外置充电线的回包确认 `report[7]` 的 `0x00`（未充电）和 `0x01`（充电中）；2026-12-12 实机显示 100% 且状态为已充满。 [完整协议、实测记录与字段来源](docs/G3MAX_BATTERY_PROTOCOL.md)
+- **Octans（s0ng1v）的 HECATE 协议实现**仅作为 USB 有线接口和查询方式，以及 G5 MAX 充电状态映射的参考。G3 MAX 的 2.4G 协议字段来自本机实测，不是整份移植自 Octans。 [Octans 仓库](https://github.com/s0ng1v/Octans) · [HID 接口筛选](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2535-L2586) · [查询与状态解析](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/engine/family_request.c#L2300-L2342)
 - **Octans 的电量样式**启发了本插件的三个新增选项。液位耳机参考 Octans 的液位填充，环形电量参考 Nebula 的进度环，分段数显参考 Pulsar 的醒目数字和分段刻度。三款均按灵动岛的横向空间用 SkiaSharp 绘制。 [Octans 托盘样式](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/ui/ui_tray.cpp#L223-L524) · [Octans 面板样式](https://github.com/s0ng1v/Octans/blob/a70b320dc9f0f925c07d7cebf7754b38b16fef22/ui/ui_panel.cpp#L1118-L1235) · [本插件绘制实现](src/UI/HecateWidget.cs)
 - **HECATE 官方客户端配置与 G3 MAX 实机抓包**提供了无线协议依据。客户端的 `015_g3max.json` 指向 `mi_03&col03`，实机回包确认了 2.4G 链路标志、电量字段，以及 `report[7]` 的 `0x00`（未充电）和 `0x01`（充电中）。 [G3 MAX 协议与实测记录](docs/G3MAX_BATTERY_PROTOCOL.md)
 - **NotchPeninsula 2.2.3 的插件 API**提供组件注册、详情页与 AutoWidth 布局契约。插件使用宿主提供的 SkiaSharp 运行时绘制界面。 [NotchPeninsula 宿主仓库](https://github.com/GEORGEWWWU/NotchPeninsula) · [2.2.3 插件 API 文档](https://github.com/GEORGEWWWU/NotchPeninsula/blob/NPS-v2.2.3/NPS_PluginsAPI.md) · [SkiaSharp 仓库](https://github.com/mono/SkiaSharp)
@@ -70,7 +71,7 @@ NotchPeninsula 的 HECATE G3 MAX 耳机电量插件。项目以 C# 编写，当�
 
 ## 版本记录
 
-- **1.6.0**：增加 USB 直连电量读取和 2.4G 外接电源充电识别。详情页统一显示充电中、未充电、已充满或充电状态未知。无线充满沿用 G5 MAX 协议的编码，待 G3 MAX 实机验证。保留原有三款样式，新增液位耳机、环形电量、分段数显。
+- **1.6.0**：增加 USB 直连电量读取和 2.4G 外接电源充电识别。详情页统一显示充电中、未充电、已充满或充电状态未知。G3 MAX 已确认 100% 时正常显示已充满。保留原有三款样式，新增液位耳机、环形电量、分段数显。
 
 - **1.5.0**：新增普通/增强查询模式，默认普通模式（30 秒），增强模式保持 1.4.0 的 5 秒轮询和设备通知；模式选择持久化，并在详情页提示增强模式可能伴随异常连接播报，关联原因尚未证实。构建目标为 NotchPeninsula 2.2.3。
 - **1.4.0**：查询周期缩短至协议建议的 5 秒下限；监听目标接收器 HID 接口的到达/移除通知，在两次定时查询之间提前安排重查。事件与定时请求合并、单次查询串行执行，自动查询起点至少间隔 5 秒；设备通知不可用时仍按周期查询。连接状态仍以合法 HID 状态帧的链路标志为准，Windows 设备事件不直接代表耳机在线或离线。
