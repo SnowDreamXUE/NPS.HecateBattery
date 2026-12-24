@@ -215,7 +215,7 @@ internal sealed class HecateDetailPage : IDetailPage
         }
     }
 
-    private static void DrawStyleButton(
+    internal static void DrawStyleButton(
         SKCanvas canvas,
         SKRect r,
         string label,

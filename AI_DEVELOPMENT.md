@@ -53,7 +53,7 @@
 ## 项目与宿主
 
 - 插件 ID：`com.snow.hecatebattery`
-- 当前插件版本：`1.6.0`
+- 当前插件版本：`1.7.0`
 - 目标框架：`net10.0-windows10.0.19041.0`（必须与宿主一致）
 - 插件入口：`NPS.HecateBattery.HecateBatteryPlugin`（public，实现 `INotchPlugin`）
 - 宿主 API 命名空间：`NotchPeninsula.Plugins`；字体与日志在 `NotchPeninsula`（`FontConfig` / `Logger`，非冻结契约，全部 try/catch 包裹）
@@ -112,7 +112,7 @@ NPS.HecateBattery/
 
 `SettingsStore` 持久化六款样式、普通或增强查询模式，以及 USB 充电识别开关。旧设置缺少查询模式或充电识别开关时默认使用普通模式并关闭 USB 充电识别。
 
-### `src/Hardware/NativeMethods.cs` 与 `src/Hardware/HecateHid.cs`
+### `src/Hardware/NativeMethods.cs`、`src/Hardware/HecateHid.cs` 与 `src/Hardware/InphicHid.cs`
 
 Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必须声明为 `IntPtr`——写成 `uint` 会在 x64 下让 `hEvent` 偏移错位，所有 `ReadFile` 报 `ERROR_INVALID_HANDLE (6)`。
 
@@ -122,7 +122,9 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 `HecateHid.TryParseStatusReport` 按实际读取长度解析，可以脱离 Win32 用样本帧验证。2.4G 离线帧与合法 0% 电量有独立状态，USB 未识别的充电值保留为 `Unknown`。
 
-`ReadFile` 的缓冲区固定到 I/O 收尾。`CancelIo` 与发起异步读取在同一线程，随后通过 `GetOverlappedResult` 等待操作结束。
+`InphicHid` 只读监听 `1D57:FA65` 的 `MI_02&COL03` Input Report。IN9 PRO V2 实测帧为 `03 77 41 01 LL`，长度为 5 字节，末字节是与官方驱动一致的电量百分比。报告超过 8 秒未更新后，快照过期并隐藏对应组件。协议记录在 `docs/INPHIC_IN9PROV2_PROTOCOL.md`。
+
+`ReadFile` 的缓冲区固定到 I/O 收尾。HECATE 读取用 `CancelIo` 取消当前线程发起的操作；INPHIC 监听用 `CancelIoEx` 取消当前 `OVERLAPPED`，随后均通过 `GetOverlappedResult` 等待操作结束。
 
 ### `src/Rendering/PluginFont.cs`
 
@@ -136,12 +138,15 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 
 详情页按 340×299 的设计坐标排版，绘制和命中测试共用缩放和居中规则。六款样式分两行排列。2.4G 自动显示充电状态，USB 充电识别开关与之独立。显示充电中时，岛上组件会绘制闪电。
 
+`InphicWidget` 与 `InphicDetailPage` 是独立组件，使用独立快照，不覆盖 HECATE 电量。鼠标组件只在收到新报告且数据未过期时显示，详情页展示上报值和最后更新时间。
+
 ## 线程与生命周期约定
 
 | 阶段 | 线程 | 约束 |
 |---|---|---|
 | `Initialize` | 宿主加载线程 | 不做 HID I/O、不阻塞 |
 | `ScheduleRefresh` 回调 | 宿主 Timer 线程 | 合并请求并投递后台查询，不阻塞宿主 |
+| INPHIC HID 监听 | 专用后台线程 | 只读接收 Input Report，报告解析后发布不可变快照 |
 | 设备通知回调 | Windows PnP 回调线程 | 过滤目标 HID 接口并提交请求，不做 HID I/O |
 | 手动刷新 | 调用线程 | 请求后台查询；查询进行中直接丢弃 |
 | `Layout` / `Draw` | 渲染线程 | `Layout` 只读快照、返回纯盒子（无 I/O、无锁、不耗时）；`Draw` 只读快照 + 绘制 |
@@ -153,6 +158,8 @@ Win32 P/Invoke 与协议实现。⚠️ `OVERLAPPED.Internal/InternalHigh` 必�
 ## HID 协议边界
 
 **35BB:A226 的 G3 MAX 2.4G 接收器**已实测电量、离线、外接电源充电和 100% 已充满显示。满电时没有留存完整原始帧。**35BB:A225 的 USB 直连**已确认电量读取、连接、充电中和已充满均正常显示，2026-12-12 用户补充确认，完整 USB 状态原始帧尚未留档。改动协议行为时同步更新 `docs/G3MAX_BATTERY_PROTOCOL.md`。
+
+**1D57:FA65 的 INPHIC IN9 PRO V2 8K 接收器**在 `MI_02&COL03` 每约 2 秒上报 5 字节。89% 与 90% 两个报告值已和官方驱动逐一对照。未验证充电和离线帧，不推断这些状态。协议记录见 `docs/INPHIC_IN9PROV2_PROTOCOL.md`。
 
 ## 项目引用与依赖
 

@@ -219,6 +219,19 @@ internal sealed class HecateHid
     private static List<(string Path, BatteryConnection Connection)> EnumeratePaths()
     {
         var found = new List<(string, BatteryConnection)>();
+        foreach (string path in EnumerateRawHidPaths())
+        {
+            BatteryConnection connection = ConnectionForPath(path);
+            if (connection != BatteryConnection.None)
+                found.Add((path, connection));
+        }
+
+        return found;
+    }
+
+    internal static List<string> EnumerateRawHidPaths()
+    {
+        var found = new List<string>();
         Guid guid = HidInterfaceGuid;
 
         IntPtr set = Native.SetupDiGetClassDevsW(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12);
@@ -254,8 +267,7 @@ internal sealed class HecateHid
                     string? path = ExtractWidePath(buffer, (int)required);
                     if (path == null) continue;
 
-                    BatteryConnection connection = ConnectionForPath(path);
-                    if (connection != BatteryConnection.None) found.Add((path, connection));
+                    found.Add(path);
                 }
                 finally
                 {
