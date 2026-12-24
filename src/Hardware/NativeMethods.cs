@@ -93,6 +93,9 @@ internal static class Native
     public static extern bool CancelIo(IntPtr handle);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CancelIoEx(IntPtr handle, ref OVERLAPPED overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr CreateEventW(
         IntPtr sa, bool manualReset, bool initialState, string? name);
 

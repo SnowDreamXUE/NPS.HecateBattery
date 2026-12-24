@@ -21,6 +21,7 @@ internal enum BatteryConnection
     None,
     Wireless,
     Usb,
+    InphicReceiver,
 }
 
 internal enum BatteryPower

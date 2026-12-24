@@ -1,6 +1,6 @@
 // HecateBatteryPlugin.cs
 // NotchPeninsula 插件入口：注册组件、设备通知、定时查询、低电量提醒与生命周期管理。
-// HID 协议细节见 Hardware/HecateHid.cs 与 docs/G3MAX_BATTERY_PROTOCOL.md。
+// HID 协议细节见 Hardware/HecateHid.cs、Hardware/InphicHid.cs 与协议文档。
 using System;
 using System.Threading;
 using NotchPeninsula;
@@ -18,6 +18,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     internal static readonly SKColor ChargingColor = new(0x89, 0xDE, 0xB9);
 
     private readonly HecateHid _hid = new();
+    private InphicHid? _inphic;
     private readonly object _refreshLock = new();
     private IPluginHost? _host;
     private IDisposable? _refresh;
@@ -25,6 +26,8 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     private HecateDeviceNotifications? _deviceNotifications;
     private HecateWidget? _widget;
     private BatterySnapshot _snapshot = new(new BatteryReading(-1, LinkState.Reading), 0);
+    private BatterySnapshot _inphicSnapshot = new(
+        new BatteryReading(-1, LinkState.Reading, BatteryConnection.InphicReceiver), 0);
     private bool _polling;
     private bool _refreshPending;
     private bool _manualRefreshPending;
@@ -33,17 +36,19 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     private int _refreshGeneration;
     private int _disposed;
     private int _failures;
-    private int _lastNotified = 101;
+    private int _lastNotifiedHecate = 101;
+    private int _lastNotifiedInphic = 101;
     private int _lastLoggedState = -1;
     private volatile PollingMode _pollingMode = PollingMode.Normal;
     private volatile bool _experimentalUsbCharging;
 
     public string Id => "com.snow.hecatebattery";
-    public string DisplayName => "HECATE 耳机电量";
-    public string Version => "1.6.0";
+    public string DisplayName => "HECATE / INPHIC 电量";
+    public string Version => "1.7.0";
     public string Author => "SnowDream";
 
     internal BatterySnapshot Snapshot => Volatile.Read(ref _snapshot);
+    internal BatterySnapshot InphicSnapshot => Volatile.Read(ref _inphicSnapshot);
 
     /// <summary>折叠态组件样式（详情页可切换，持久化到 %APPDATA%）。</summary>
     internal WidgetStyle Style { get; private set; } = WidgetStyle.Classic;
@@ -66,6 +71,8 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
 
         _widget = new HecateWidget(this);
         host.RegisterWidget(_widget);
+        host.RegisterWidget(new InphicWidget(this));
+        _inphic = new InphicHid(OnInphicReading);
 
         ConfigureAutomaticRefresh();
 
@@ -132,12 +139,40 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         BatteryReading reading = _hid.Poll();
         if (Volatile.Read(ref _disposed) != 0) return;
 
+        HandleReading(reading);
+    }
+
+    private void OnInphicReading(BatteryReading reading)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (reading.State == LinkState.Ok)
+        {
+            PublishInphic(reading);
+            MaybeNotifyLow(reading.Level, BatteryPower.Unknown, "INPHIC IN9 PRO V2",
+                ref _lastNotifiedInphic);
+            return;
+        }
+
+        PublishInphic(reading);
+    }
+
+    private void PublishInphic(BatteryReading reading)
+    {
+        BatterySnapshot previous = InphicSnapshot;
+        var snapshot = new BatterySnapshot(reading, reading.State == LinkState.Ok ? DateTime.UtcNow.Ticks : 0);
+        Volatile.Write(ref _inphicSnapshot, snapshot);
+        if (previous.Reading != reading) TryInvalidateLayout();
+    }
+
+    private void HandleReading(BatteryReading reading)
+    {
         if (reading.State == LinkState.Ok)
         {
             _failures = 0;
             Publish(reading);
             LogState(0, "已连接，电量 " + reading.Level + "%");
-            MaybeNotifyLow(reading.Level, DisplayPower(reading));
+            MaybeNotifyLow(reading.Level, DisplayPower(reading), "HECATE G3 MAX",
+                ref _lastNotifiedHecate);
         }
         else if (reading.State == LinkState.Offline)
         {
@@ -180,16 +215,16 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         }
     }
 
-    private void MaybeNotifyLow(int level, BatteryPower power)
+    private void MaybeNotifyLow(int level, BatteryPower power, string device, ref int lastNotified)
     {
-        if (power != BatteryPower.Charging && level <= 20 && level < _lastNotified - 4)
+        if (power != BatteryPower.Charging && level <= 20 && level < lastNotified - 4)
         {
-            _lastNotified = level;
+            lastNotified = level;
             try
             {
                 _host?.PostReminder(new ReminderData
                 {
-                    Title = "HECATE G3 MAX 电量低",
+                    Title = device + " 电量低",
                     Body = "剩余 " + level + "%，建议尽快充电。",
                     Duration = TimeSpan.FromSeconds(5),
                 });
@@ -197,7 +232,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
             catch { }
         }
 
-        if (level > 25) _lastNotified = 101;
+        if (level > 25) lastNotified = 101;
     }
 
     internal void RequestRefresh()
@@ -326,5 +361,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
             _delayedRefresh = null;
             _refreshPending = false;
         }
+        _inphic?.Dispose();
+        _inphic = null;
     }
 }
