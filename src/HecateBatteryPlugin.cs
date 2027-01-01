@@ -26,8 +26,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
     private HecateDeviceNotifications? _deviceNotifications;
     private HecateWidget? _widget;
     private BatterySnapshot _snapshot = new(new BatteryReading(-1, LinkState.Reading), 0);
-    private BatterySnapshot _inphicSnapshot = new(
-        new BatteryReading(-1, LinkState.Reading, BatteryConnection.InphicReceiver), 0);
+    private BatterySnapshot _inphicSnapshot = new(new BatteryReading(-1, LinkState.Reading), 0);
     private bool _polling;
     private bool _refreshPending;
     private bool _manualRefreshPending;
@@ -44,7 +43,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
 
     public string Id => "com.snow.hecatebattery";
     public string DisplayName => "HECATE / INPHIC 电量";
-    public string Version => "1.7.0";
+    public string Version => "1.8.0";
     public string Author => "SnowDream";
 
     internal BatterySnapshot Snapshot => Volatile.Read(ref _snapshot);
@@ -72,7 +71,7 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         _widget = new HecateWidget(this);
         host.RegisterWidget(_widget);
         host.RegisterWidget(new InphicWidget(this));
-        _inphic = new InphicHid(OnInphicReading);
+        _inphic = new InphicHid(OnInphicSnapshot);
 
         ConfigureAutomaticRefresh();
 
@@ -142,26 +141,17 @@ public sealed class HecateBatteryPlugin : INotchPlugin, IDisposable
         HandleReading(reading);
     }
 
-    private void OnInphicReading(BatteryReading reading)
+    private void OnInphicSnapshot(BatterySnapshot snapshot)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        if (reading.State == LinkState.Ok)
-        {
-            PublishInphic(reading);
-            MaybeNotifyLow(reading.Level, BatteryPower.Unknown, "INPHIC IN9 PRO V2",
-                ref _lastNotifiedInphic);
-            return;
-        }
 
-        PublishInphic(reading);
-    }
-
-    private void PublishInphic(BatteryReading reading)
-    {
-        BatterySnapshot previous = InphicSnapshot;
-        var snapshot = new BatterySnapshot(reading, reading.State == LinkState.Ok ? DateTime.UtcNow.Ticks : 0);
+        BatteryReading reading = snapshot.Reading;
+        BatteryReading previous = InphicSnapshot.Reading;
         Volatile.Write(ref _inphicSnapshot, snapshot);
-        if (previous.Reading != reading) TryInvalidateLayout();
+        if (previous != reading) TryInvalidateLayout();
+
+        if (reading.State == LinkState.Ok)
+            MaybeNotifyLow(reading.Level, reading.Power, "INPHIC IN9 PRO V2", ref _lastNotifiedInphic);
     }
 
     private void HandleReading(BatteryReading reading)

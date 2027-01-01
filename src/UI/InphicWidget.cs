@@ -20,7 +20,7 @@ internal sealed class InphicWidget : IAutoWidthWidget
 
     public Box? Layout(float availableHeight) =>
         _plugin.InphicSnapshot.State == LinkState.Ok
-            ? BatteryWidgetRenderer.Layout(_plugin.Style, reserveChargeMark: false)
+            ? BatteryWidgetRenderer.Layout(_plugin.Style, reserveChargeMark: true)
             : null;
 
     public void Draw(SKCanvas canvas, SKRect rect, WidgetFrame frame)
@@ -29,7 +29,7 @@ internal sealed class InphicWidget : IAutoWidthWidget
         if (frame.Alpha == 0 || snapshot.State != LinkState.Ok) return;
 
         BatteryWidgetRenderer.Draw(canvas, rect, frame, snapshot, _plugin.Style,
-            BatteryPower.Unknown, mouse: true);
+            snapshot.Reading.Power, mouse: true);
     }
 
     public WidgetHit HitTest(float x, float y, SKRect rect) => WidgetHit.None;
