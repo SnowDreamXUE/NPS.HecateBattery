@@ -1,4 +1,4 @@
-// INPHIC IN9 PRO V2 receiver passive battery reports.
+// INPHIC IN9 PRO V2 USB and 8K receiver passive battery reports.
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -8,122 +8,120 @@ namespace NPS.HecateBattery;
 internal sealed class InphicHid : IDisposable
 {
     private const ushort TargetVid = 0x1D57;
-    private const ushort TargetPid = 0xFA65;
-    private const string TargetPath = "vid_1d57&pid_fa65&mi_02&col03#";
+    private const ushort UsbPid = 0x2277;
+    private const ushort ReceiverPid = 0xFA65;
     private const int StaleAfterMs = 8_000;
     private const int ReadTimeoutMs = 2_000;
     private const int ReadTimedOut = -2;
-    private static readonly BatteryReading Disconnected = new(
-        -1, LinkState.Disconnected, BatteryConnection.InphicReceiver);
+    private static readonly BatterySnapshot Disconnected = new(
+        new BatteryReading(-1, LinkState.Disconnected), 0);
 
-    private readonly Action<BatteryReading>? _onReading;
+    private readonly Action<BatterySnapshot> _onSnapshot;
     private readonly CancellationTokenSource _stop = new();
-    private readonly Thread _reader;
-    private long _lastReport;
+    private readonly object _snapshotLock = new();
+    private readonly Thread _usbReader;
+    private readonly Thread _receiverReader;
+    private BatterySnapshot? _usbSnapshot;
+    private BatterySnapshot? _receiverSnapshot;
+    private BatterySnapshot? _published;
     private int _disposed;
 
-    public InphicHid(Action<BatteryReading>? onReading = null)
+    public InphicHid(Action<BatterySnapshot> onSnapshot)
     {
-        _onReading = onReading;
-        _reader = new Thread(ReadLoop)
-        {
-            IsBackground = true,
-            Name = "INPHIC battery listener",
-        };
-        _reader.Start();
+        _onSnapshot = onSnapshot;
+        _usbReader = StartReader(BatteryConnection.InphicUsb);
+        _receiverReader = StartReader(BatteryConnection.InphicReceiver);
     }
 
-    internal static BatteryConnection ConnectionForPath(string path) =>
-        path.Contains(TargetPath, StringComparison.OrdinalIgnoreCase)
-            ? BatteryConnection.InphicReceiver
-            : BatteryConnection.None;
+    private Thread StartReader(BatteryConnection connection)
+    {
+        var reader = new Thread(() => ReadLoop(connection))
+        {
+            IsBackground = true,
+            Name = $"INPHIC battery listener ({connection})",
+        };
+        reader.Start();
+        return reader;
+    }
 
-    internal static bool TryParseReport(ReadOnlySpan<byte> report, out BatteryReading reading)
+    internal static bool TryParseReport(ReadOnlySpan<byte> report, BatteryConnection connection,
+        out BatteryReading reading)
     {
         reading = default;
         if (report.Length != 5 || report[0] != 0x03 || report[1] != 0x77 ||
-            report[2] != 0x41 || report[3] != 0x01 || report[4] > 100)
+            report[2] != 0x41 || report[4] > 100)
             return false;
 
-        reading = new BatteryReading(report[4], LinkState.Ok, BatteryConnection.InphicReceiver);
+        BatteryPower power = report[3] switch
+        {
+            0x01 => BatteryPower.Discharging,
+            0x02 => BatteryPower.Full,
+            0x03 => BatteryPower.Charging,
+            _ => BatteryPower.Unknown,
+        };
+        if (power == BatteryPower.Unknown) return false;
+
+        // A full report can retain the percentage last measured before charging.
+        int level = power == BatteryPower.Full ? 100 : report[4];
+        reading = new BatteryReading(level, LinkState.Ok, connection, power);
         return true;
     }
 
-    private void ReadLoop()
+    private void ReadLoop(BatteryConnection connection)
     {
-        bool announcedDisconnected = false;
-
         while (!_stop.IsCancellationRequested)
         {
-            IntPtr handle;
+            IntPtr handle = new(-1);
             try
             {
-                handle = OpenReceiver();
+                handle = OpenConnection(connection);
+                if (handle != new IntPtr(-1)) ReadReports(handle, connection);
             }
             catch
             {
-                PublishDisconnected(ref announcedDisconnected);
-                _stop.Token.WaitHandle.WaitOne(2_000);
-                continue;
-            }
-            if (handle == new IntPtr(-1))
-            {
-                PublishDisconnected(ref announcedDisconnected);
-                _stop.Token.WaitHandle.WaitOne(2_000);
-                continue;
-            }
-
-            try
-            {
-                announcedDisconnected = false;
-                ReadReports(handle, ref announcedDisconnected);
-            }
-            catch
-            {
-                PublishDisconnected(ref announcedDisconnected);
+                // Re-enumerate after transient HID failures or device removal.
             }
             finally
             {
-                Native.CloseHandle(handle);
+                if (handle != new IntPtr(-1)) Native.CloseHandle(handle);
             }
 
-            if (!_stop.IsCancellationRequested)
-                _stop.Token.WaitHandle.WaitOne(1_000);
+            Publish(connection, null);
+            _stop.Token.WaitHandle.WaitOne(handle == new IntPtr(-1) ? 2_000 : 1_000);
         }
     }
 
-    private void ReadReports(IntPtr handle, ref bool announcedDisconnected)
+    private void ReadReports(IntPtr handle, BatteryConnection connection)
     {
         IntPtr eventHandle = Native.CreateEventW(IntPtr.Zero, true, false, null);
-        if (eventHandle == IntPtr.Zero)
-        {
-            PublishDisconnected(ref announcedDisconnected);
-            return;
-        }
+        if (eventHandle == IntPtr.Zero) return;
 
         try
         {
             var report = new byte[5];
+            long? lastReport = null;
             while (!_stop.IsCancellationRequested)
             {
-                int count = ReadReport(handle, eventHandle, report);
-                if (count != ReadTimedOut && count <= 0)
+                int timeout = ReadTimeoutMs;
+                if (lastReport.HasValue)
                 {
-                    if (!_stop.IsCancellationRequested)
-                        PublishDisconnected(ref announcedDisconnected);
-                    return;
+                    long remaining = StaleAfterMs - (Environment.TickCount64 - lastReport.Value);
+                    timeout = (int)Math.Clamp(remaining, 1, ReadTimeoutMs);
                 }
 
-                if (count == ReadTimedOut || !TryParseReport(report.AsSpan(0, count), out BatteryReading reading))
-                {
-                    if (_lastReport == 0 || Environment.TickCount64 - _lastReport >= StaleAfterMs)
-                        PublishDisconnected(ref announcedDisconnected);
-                    continue;
-                }
+                int count = ReadReport(handle, eventHandle, report, timeout);
+                if (count != ReadTimedOut && count <= 0) return;
 
-                _lastReport = Environment.TickCount64;
-                announcedDisconnected = false;
-                _onReading?.Invoke(reading);
+                if (count > 0 && TryParseReport(report.AsSpan(0, count), connection, out BatteryReading reading))
+                {
+                    lastReport = Environment.TickCount64;
+                    Publish(connection, new BatterySnapshot(reading, DateTime.UtcNow.Ticks));
+                }
+                else if (lastReport.HasValue && Environment.TickCount64 - lastReport.Value >= StaleAfterMs)
+                {
+                    lastReport = null;
+                    Publish(connection, null);
+                }
             }
         }
         finally
@@ -132,19 +130,30 @@ internal sealed class InphicHid : IDisposable
         }
     }
 
-    private void PublishDisconnected(ref bool announcedDisconnected)
+    private void Publish(BatteryConnection connection, BatterySnapshot? snapshot)
     {
-        _lastReport = 0;
-        if (announcedDisconnected) return;
-        announcedDisconnected = true;
-        _onReading?.Invoke(Disconnected);
+        lock (_snapshotLock)
+        {
+            if (_stop.IsCancellationRequested) return;
+            if (connection == BatteryConnection.InphicUsb)
+                _usbSnapshot = snapshot;
+            else
+                _receiverSnapshot = snapshot;
+
+            BatterySnapshot selected = _usbSnapshot ?? _receiverSnapshot ?? Disconnected;
+            if (ReferenceEquals(selected, _published)) return;
+            _published = selected;
+            _onSnapshot(selected);
+        }
     }
 
-    private static IntPtr OpenReceiver()
+    private static IntPtr OpenConnection(BatteryConnection connection)
     {
+        ushort productId = connection == BatteryConnection.InphicUsb ? UsbPid : ReceiverPid;
+        string targetPath = $"vid_{TargetVid:x4}&pid_{productId:x4}&mi_02&col03#";
         foreach (string path in HecateHid.EnumerateRawHidPaths())
         {
-            if (ConnectionForPath(path) == BatteryConnection.None) continue;
+            if (!path.Contains(targetPath, StringComparison.OrdinalIgnoreCase)) continue;
 
             IntPtr handle = Native.CreateFileW(
                 path, Native.GENERIC_READ, Native.FILE_SHARE_READ_WRITE,
@@ -156,7 +165,7 @@ internal sealed class InphicHid : IDisposable
                 Size = (uint)Marshal.SizeOf<Native.HIDD_ATTRIBUTES>(),
             };
             if (Native.HidD_GetAttributes(handle, ref attributes) &&
-                attributes.VendorID == TargetVid && attributes.ProductID == TargetPid)
+                attributes.VendorID == TargetVid && attributes.ProductID == productId)
                 return handle;
 
             Native.CloseHandle(handle);
@@ -165,7 +174,7 @@ internal sealed class InphicHid : IDisposable
         return new IntPtr(-1);
     }
 
-    private int ReadReport(IntPtr handle, IntPtr eventHandle, byte[] report)
+    private int ReadReport(IntPtr handle, IntPtr eventHandle, byte[] report, int timeout)
     {
         Native.ResetEvent(eventHandle);
         var overlapped = new Native.OVERLAPPED { hEvent = eventHandle };
@@ -179,14 +188,7 @@ internal sealed class InphicHid : IDisposable
             int error = Marshal.GetLastWin32Error();
             if (error != 997) return -1;
 
-            int waitTimeout = ReadTimeoutMs;
-            if (_lastReport > 0)
-            {
-                long remaining = StaleAfterMs - (Environment.TickCount64 - _lastReport);
-                waitTimeout = (int)Math.Clamp(remaining, 1, ReadTimeoutMs);
-            }
-
-            int wait = Native.WaitForSingleObject(eventHandle, (uint)waitTimeout);
+            int wait = Native.WaitForSingleObject(eventHandle, (uint)timeout);
             if (wait == 258)
             {
                 Native.CancelIoEx(handle, ref overlapped);
@@ -217,7 +219,8 @@ internal sealed class InphicHid : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _stop.Cancel();
-        _reader.Join();
+        _usbReader.Join();
+        _receiverReader.Join();
         _stop.Dispose();
     }
 }

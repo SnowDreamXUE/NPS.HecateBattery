@@ -45,14 +45,29 @@ internal sealed class InphicDetailPage : IDetailPage
         bool connected = snapshot.State == LinkState.Ok;
         int level = connected ? snapshot.Level : -1;
 
-        SKColor levelColor = connected
-            ? (level <= 20 ? HecateBatteryPlugin.WarningColor.WithAlpha(frame.Alpha) : primary)
-            : secondary;
+        BatteryPower power = snapshot.Reading.Power;
+        bool onExternalPower = power is BatteryPower.Charging or BatteryPower.Full;
+        SKColor chargingColor = HecateBatteryPlugin.ChargingColor.WithAlpha(frame.Alpha);
+        SKColor levelColor = !connected ? secondary : onExternalPower ? chargingColor :
+            level <= 20 ? HecateBatteryPlugin.WarningColor.WithAlpha(frame.Alpha) : primary;
+        string connection = snapshot.Connection switch
+        {
+            BatteryConnection.InphicUsb => "USB 直连",
+            BatteryConnection.InphicReceiver => "8K 无线接收器",
+            _ => "未连接",
+        };
+        string status = power switch
+        {
+            BatteryPower.Charging => "充电中 · 电量可能暂不更新",
+            BatteryPower.Full => "已充满",
+            BatteryPower.Discharging => "未充电",
+            _ => "等待电量上报",
+        };
         BatteryWidgetRenderer.DrawMouse(canvas, 24f, 21f, primary);
         DrawText(canvas, "INPHIC IN9 PRO V2", 37f, 26f, 15f, true, primary);
-        DrawText(canvas, "8K 无线接收器", 18f, 43f, 10.5f, false, secondary);
+        DrawText(canvas, connection, 18f, 43f, 10.5f, false, secondary);
         DrawText(canvas, connected ? level + "%" : "--", 18f, 81f, 32f, true, levelColor);
-        DrawText(canvas, connected ? "已收到电量上报" : "等待接收器上报", 118f, 78f, 11f, false, secondary);
+        DrawText(canvas, status, 118f, 78f, 11f, false, onExternalPower ? chargingColor : secondary);
 
         using (var track = new SKPaint
         {
